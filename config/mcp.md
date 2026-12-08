@@ -100,6 +100,7 @@ Every tool POST /mcp offers. Written by scripts/api_docs.sh from the registered 
 | [`list_sheets`](#list_sheets) | [`GET /api/households/{household_id}/sheets`](api.md#get-apihouseholdshousehold_idsheets) | any key | List print runs |
 | [`list_team`](#list_team) | [`GET /api/team`](api.md#get-apiteam) | any key | List team |
 | [`mark_notifications_read`](#mark_notifications_read) | [`POST /api/notifications/read`](api.md#post-apinotificationsread) | any key | Mark reminders read |
+| [`mint_api_key`](#mint_api_key) | [`POST /api/keys/self/mint`](api.md#post-apikeysselfmint) | any key | Make a short-lived key for an agent |
 | [`move_contents`](#move_contents) | [`POST /api/households/{household_id}/labels/{label_id}/move-contents`](api.md#post-apihouseholdshousehold_idlabelslabel_idmove-contents) | any key | Move everything to another container |
 | [`move_item`](#move_item) | [`POST /api/households/{household_id}/items/{item_id}/move`](api.md#post-apihouseholdshousehold_iditemsitem_idmove) | any key | Move an item to another container |
 | [`move_item_bulk`](#move_item_bulk) | [`POST /api/bulk/households/items/move`](api.md#post-apibulkhouseholdsitemsmove) | any key | Move an item to another container, for many at once |
@@ -1402,7 +1403,7 @@ One file: its details, and for an unfinished upload how many pieces have arrived
 
 ## files_list
 
-Your uploaded files, a page at a time: id, name, type, size, state (uploading or ready) and when. next is the offset of the following page, or null on the last one.
+Your uploaded files, a page at a time: id, name, type, size, state (always ready: a file still uploading is not listed) and when. next is the offset of the following page, or null on the last one.
 
 |  |  |
 |---|---|
@@ -1785,6 +1786,24 @@ Mark one reminder read, or all of them.
 |---|---|---|---|---|
 | `notification_id` | integer | no |  | The one to mark read; leave out to mark them all. |
 
+## mint_api_key
+
+Makes an agent key: acts as the same account as the calling key, an hour by default (expires_in_minutes, 1-1440, never past the calling key's expiry), with the calling key's role or a lower one. Use it to call this HTTP API directly, with Authorization: Bearer <credential>, for bulk work, large data or a route that has no MCP tool. It is revoked with the calling key, cannot make agent keys itself, and a key holds at most 5 live ones. Answers the key and its credential (shown only now), the server's base_url, the API reference's address and the address that revokes it.
+
+|  |  |
+|---|---|
+| Route | [`POST /api/keys/self/mint`](api.md#post-apikeysselfmint) |
+| Read only | no |
+| Destructive | no |
+
+**Arguments**
+
+| Field | Type | Required | Limits | Description |
+|---|---|---|---|---|
+| `expires_in_minutes` | integer or null | no | 1 to 1440 | 1-1440 (24 hours). Default 60. Never later than the calling key's own expiry. |
+| `name` | string | no | at most 80 characters | A label for the key list. Default: Agent key. |
+| `role` | string | no | one of `admin`, `user`, `viewer` | Default: the calling key's role. May be lower, never higher. |
+
 ## move_contents
 
 Move every item in this container into another one in the same household, in one go.
@@ -1859,7 +1878,7 @@ Whether you have your own AI key (never the key itself) and for which service, t
 
 ## my_storage
 
-How many bytes your files use, and your quota (0 is no limit).
+How many bytes your files use, and your quota (files.quota_bytes_per_user, always above 0).
 
 |  |  |
 |---|---|
@@ -2378,6 +2397,7 @@ Routes an API key may call that have no tool, and why.
 | [`POST /api/admin/keys/{key_id}/revoke`](api.md#post-apiadminkeyskey_idrevoke) | Manages API keys, which no MCP tool does. |
 | [`POST /api/admin/users/{user_id}/keys`](api.md#post-apiadminusersuser_idkeys) | Makes an API key, which no MCP tool does. |
 | [`POST /api/files/{file_id}/chunks/{index}`](api.md#post-apifilesfile_idchunksindex) | File bytes: MCP messages are JSON, and clients cap their size. files_start_upload says where to send each piece, with the same key. |
+| [`POST /api/keys/self/revoke`](api.md#post-apikeysselfrevoke) | Revokes the calling key: over MCP it would end the connection's own key. |
 | [`POST /api/keys/self/rotate`](api.md#post-apikeysselfrotate) | Makes an API key's credential, which no MCP tool does. |
 | [`POST /api/logout`](api.md#post-apilogout) | Ends a browser session; a key has none to end. |
 | [`POST /api/logs/events`](api.md#post-apilogsevents) | The browser's own activity reports (track.js), not an action. |

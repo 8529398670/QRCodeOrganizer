@@ -16,6 +16,7 @@ import (
 	fiber "github.com/gofiber/fiber/v3"
 
 	apidoc "qrcodeorganizer/server/apidoc"
+	brand "qrcodeorganizer/server/brand"
 	config "qrcodeorganizer/server/config"
 	db "qrcodeorganizer/server/db"
 	livereload "qrcodeorganizer/server/livereload"
@@ -171,6 +172,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// the API in another shape, not a wider one.
 	mcp_server := mcp.New( handlers.Settings.Boot().ProjectName , handlers.Version )
 	handlers.registerMCPTools( mcp_server )
+	mcp_server.Instructions = handlers.mcpInstructions
 	handlers.MCP = mcp_server
 
 	handlers.mountDeclared( app )
@@ -193,6 +195,11 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 		err = apidoc.Refuse( c , fiber.StatusNotFound , "not found" , "" )
 		return
 	} )
+
+	// The icon in every size, the web manifest and /js/brand.js, made from
+	// app.name, app.accent and app.initials (server/brand). Before the
+	// catch-all, so they win over any file of the same name.
+	brand.New( handlers.Settings , handlers.Static.FS() ).Register( app )
 
 	// Catch-all static serving. Must be registered last -- it matches every
 	// remaining path, so anything added after this line never runs.
