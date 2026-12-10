@@ -49,13 +49,13 @@ type listNotificationsReply struct {
 // )
 func ( handlers *Handlers ) listNotifications( c fiber.Ctx , in *listNotificationsRequest ) ( reply *listNotificationsReply , err error ) {
 	user_id := security.UserFrom( c ).ID
-	notices , err := models.ListNotifications( handlers.Store , user_id )
+	notices , err := models.ListNotifications( handlers.store( c ) , user_id )
 	if err != nil { return }
 	rows := []notificationRow{}
 	reply = &listNotificationsReply{}
 	for _ , notice := range notices {
 		// Someone who left the household stops hearing about it.
-		household , get_err := models.GetHousehold( handlers.Store , notice.HouseholdID )
+		household , get_err := models.GetHousehold( handlers.store( c ) , notice.HouseholdID )
 		if get_err != nil || household.RoleOf( user_id ) == "" { continue }
 		if notice.Read == false { reply.Unread += 1 }
 		if in.Unread && notice.Read { continue }
@@ -80,7 +80,7 @@ type markReadReply struct {
 //     mcp="mark_notifications_read",
 // )
 func ( handlers *Handlers ) markNotificationsRead( c fiber.Ctx , in *markReadRequest ) ( reply *markReadReply , err error ) {
-	marked , err := models.MarkRead( handlers.Store , security.UserFrom( c ).ID , in.NotificationID )
+	marked , err := models.MarkRead( handlers.store( c ) , security.UserFrom( c ).ID , in.NotificationID )
 	if err != nil { return }
 	reply = &markReadReply{ Marked: marked }
 	return
@@ -97,7 +97,7 @@ type feedReply struct {
 //     mcp="calendar_feed_status", read_only=True,
 // )
 func ( handlers *Handlers ) calendarFeedStatus( c fiber.Ctx , _ *apidoc.None ) ( reply *feedReply , err error ) {
-	on , err := models.HasFeedToken( handlers.Store , security.UserFrom( c ).ID )
+	on , err := models.HasFeedToken( handlers.store( c ) , security.UserFrom( c ).ID )
 	reply = &feedReply{ On: on }
 	return
 }
@@ -108,7 +108,7 @@ func ( handlers *Handlers ) calendarFeedStatus( c fiber.Ctx , _ *apidoc.None ) (
 //         "due dates. Any address you had before stops working.",
 // )
 func ( handlers *Handlers ) createCalendarFeed( c fiber.Ctx , _ *apidoc.None ) ( reply *feedReply , err error ) {
-	credential , err := models.IssueFeedToken( handlers.Store , security.UserFrom( c ).ID )
+	credential , err := models.IssueFeedToken( handlers.store( c ) , security.UserFrom( c ).ID )
 	if err != nil { return }
 	reply = &feedReply{ On: true , Path: "/api/feed/" + credential + ".ics" }
 	return
@@ -119,7 +119,7 @@ func ( handlers *Handlers ) createCalendarFeed( c fiber.Ctx , _ *apidoc.None ) (
 //     description="Stop your calendar feed address working.",
 // )
 func ( handlers *Handlers ) revokeCalendarFeed( c fiber.Ctx , _ *apidoc.None ) ( reply *feedReply , err error ) {
-	_ , err = models.RevokeFeedToken( handlers.Store , security.UserFrom( c ).ID )
+	_ , err = models.RevokeFeedToken( handlers.store( c ) , security.UserFrom( c ).ID )
 	reply = &feedReply{ On: false }
 	return
 }
@@ -139,12 +139,18 @@ func icsText( value string ) ( escaped string ) {
 //     reply_description="An iCalendar file: one all-day event per expiry date and loan due date",
 // )
 func ( handlers *Handlers ) calendarFeed( c fiber.Ctx , in *feedPath ) ( err error ) {
-	user_id := models.ResolveFeedToken( handlers.Store , strings.TrimSuffix( in.Token , ".ics" ) )
+	// The address names its instance: bind the request there before reading
+	// anything. One naming no live instance is refused like a bad address.
+	credential := strings.TrimSuffix( in.Token , ".ics" )
+	user_id := uint64( 0 )
+	store , bind_err := handlers.Guard.Bind( c , credential )
+	if bind_err == nil { user_id = models.ResolveFeedToken( store , credential ) }
 	if user_id == 0 {
 		err = notFound( c , "no such feed" )
 		return
 	}
-	households , err := models.ListHouseholds( handlers.Store , user_id )
+	handlers.Guard.NoteLegacy( "link" , credential )
+	households , err := models.ListHouseholds( store , user_id )
 	if err != nil { return }
 	builder := strings.Builder{}
 	line := func( text string ) { builder.WriteString( text + "\r\n" ) }
@@ -165,7 +171,7 @@ func ( handlers *Handlers ) calendarFeed( c fiber.Ctx , in *feedPath ) ( err err
 		line( "END:VEVENT" )
 	}
 	for _ , household := range households {
-		found , load_err := handlers.loadInventory( household )
+		found , load_err := handlers.loadInventory( handlers.store( c ) , household )
 		if load_err != nil {
 			err = load_err
 			return

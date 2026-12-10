@@ -4,6 +4,7 @@ import (
 	fiber "github.com/gofiber/fiber/v3"
 
 	logs "qrcodeorganizer/server/logs"
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -67,7 +68,7 @@ type listLabelsReply struct {
 func ( handlers *Handlers ) listLabels( c fiber.Ctx , in *listLabelsRequest ) ( reply *listLabelsReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	rows := []labelRow{}
 	for _ , label := range sortedLabels( found ) {
@@ -100,15 +101,15 @@ type createLabelRequest struct {
 func ( handlers *Handlers ) createLabel( c fiber.Ctx , in *createLabelRequest ) ( reply *labelRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	label , create_err := models.CreateLabel( handlers.Store , household.ID , security.UserFrom( c ).ID , in.Code , in.labelFields.changes() )
+	label , create_err := models.CreateLabel( handlers.store( c ) , household.ID , security.UserFrom( c ).ID , in.Code , in.labelFields.changes() )
 	if err = inventoryRefusal( create_err , "that code is not one of this household's printed codes" ); err != nil { return }
-	handlers.Webhooks.Emit( models.EventLabelCreated , map[string]any{ "household_id": household.ID , "label_id": label.ID , "name": label.Name } )
-	reply , err = handlers.labelReply( household , label )
+	handlers.Webhooks.Emit( handlers.store( c ) , models.EventLabelCreated , map[string]any{ "household_id": household.ID , "label_id": label.ID , "name": label.Name } )
+	reply , err = handlers.labelReply( handlers.store( c ) , household , label )
 	return
 }
 
-func ( handlers *Handlers ) labelReply( household *models.Household , label *models.Label ) ( reply *labelRow , err error ) {
-	found , err := handlers.loadInventory( household )
+func ( handlers *Handlers ) labelReply( store *db.Store , household *models.Household , label *models.Label ) ( reply *labelRow , err error ) {
+	found , err := handlers.loadInventory( store , household )
 	if err != nil { return }
 	row := found.labelRow( label )
 	reply = &row
@@ -129,7 +130,7 @@ type labelDetailReply struct {
 func ( handlers *Handlers ) getLabel( c fiber.Ctx , in *labelPath ) ( reply *labelDetailReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	label , known := found.labels[ in.LabelID ]
 	if known == false {
@@ -161,9 +162,9 @@ func ( handlers *Handlers ) updateLabel( c fiber.Ctx , in *updateLabelRequest ) 
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
 	if err = handlers.checkPhotos( c , household , in.Photos ); err != nil { return }
-	label , update_err := models.UpdateLabel( handlers.Store , household.ID , in.LabelID , in.labelFields.changes() )
+	label , update_err := models.UpdateLabel( handlers.store( c ) , household.ID , in.LabelID , in.labelFields.changes() )
 	if err = inventoryRefusal( update_err , "no such container" ); err != nil { return }
-	reply , err = handlers.labelReply( household , label )
+	reply , err = handlers.labelReply( handlers.store( c ) , household , label )
 	return
 }
 
@@ -196,9 +197,9 @@ func ( handlers *Handlers ) releaseCode( c fiber.Ctx , in *claimCodeRequest ) ( 
 func ( handlers *Handlers ) changeCode( c fiber.Ctx , in *claimCodeRequest , release bool ) ( reply *labelRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	label , claim_err := models.ClaimCode( handlers.Store , household.ID , in.LabelID , in.Code , release )
+	label , claim_err := models.ClaimCode( handlers.store( c ) , household.ID , in.LabelID , in.Code , release )
 	if err = inventoryRefusal( claim_err , "no such container" ); err != nil { return }
-	reply , err = handlers.labelReply( household , label )
+	reply , err = handlers.labelReply( handlers.store( c ) , household , label )
 	return
 }
 
@@ -221,12 +222,12 @@ func ( handlers *Handlers ) moveContents( c fiber.Ctx , in *moveContentsRequest 
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
 	user_id := security.UserFrom( c ).ID
-	moved , move_err := models.MoveContents( handlers.Store , household.ID , in.LabelID , in.ToLabelID , user_id )
+	moved , move_err := models.MoveContents( handlers.store( c ) , household.ID , in.LabelID , in.ToLabelID , user_id )
 	if err = inventoryRefusal( move_err , "no such container" ); err != nil { return }
 	reply = &movedReply{ Moved: len( moved ) , ItemIDs: []uint64{} }
 	for _ , item := range moved {
 		reply.ItemIDs = append( reply.ItemIDs , item.ID )
-		handlers.Webhooks.Emit( models.EventItemMoved , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": in.ToLabelID } )
+		handlers.Webhooks.Emit( handlers.store( c ) , models.EventItemMoved , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": in.ToLabelID } )
 	}
 	return
 }
@@ -257,12 +258,12 @@ func ( handlers *Handlers ) restoreLabel( c fiber.Ctx , in *labelPath ) ( reply 
 func ( handlers *Handlers ) trashLabel( c fiber.Ctx , in *labelPath , trashed bool ) ( reply *labelRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	label , trash_err := models.TrashLabel( handlers.Store , household.ID , in.LabelID , security.UserFrom( c ).ID , trashed )
+	label , trash_err := models.TrashLabel( handlers.store( c ) , household.ID , in.LabelID , security.UserFrom( c ).ID , trashed )
 	if err = inventoryRefusal( trash_err , "no such container" ); err != nil { return }
 	if trashed {
 		handlers.audit( c , logs.KindAdmin , "container deleted" , fiber.Map{ "household_id": household.ID , "label_id": label.ID } )
-		handlers.Webhooks.Emit( models.EventLabelDeleted , map[string]any{ "household_id": household.ID , "label_id": label.ID , "name": label.Name } )
+		handlers.Webhooks.Emit( handlers.store( c ) , models.EventLabelDeleted , map[string]any{ "household_id": household.ID , "label_id": label.ID , "name": label.Name } )
 	}
-	reply , err = handlers.labelReply( household , label )
+	reply , err = handlers.labelReply( handlers.store( c ) , household , label )
 	return
 }

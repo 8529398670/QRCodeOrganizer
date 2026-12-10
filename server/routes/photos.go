@@ -27,7 +27,7 @@ func ( handlers *Handlers ) checkPhotos( c fiber.Ctx , household *models.Househo
 	if ids == nil { return }
 	user_id := security.UserFrom( c ).ID
 	for _ , file_id := range *ids {
-		file , get_err := models.GetFile( handlers.Store , file_id )
+		file , get_err := models.GetFile( handlers.store( c ) , file_id )
 		usable := get_err == nil && file.Deleted() == false && file.State == models.FileReady
 		usable = usable && ( file.HouseholdID == household.ID || ( file.HouseholdID == 0 && file.UserID == user_id ) )
 		if usable == false {
@@ -35,7 +35,7 @@ func ( handlers *Handlers ) checkPhotos( c fiber.Ctx , household *models.Househo
 			return
 		}
 		if file.HouseholdID == 0 {
-			if err = models.AttachFile( handlers.Store , file_id , household.ID ); err != nil { return }
+			if err = models.AttachFile( handlers.store( c ) , file_id , household.ID ); err != nil { return }
 		}
 	}
 	return
@@ -70,7 +70,7 @@ func imageType( head []byte ) ( kind string ) {
 func ( handlers *Handlers ) householdPhoto( c fiber.Ctx , in *householdPhotoPath ) ( err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	file , get_err := models.GetFile( handlers.Store , in.FileID )
+	file , get_err := models.GetFile( handlers.store( c ) , in.FileID )
 	if get_err != nil || file.Deleted() || file.State != models.FileReady || file.HouseholdID != household.ID {
 		err = notFound( c , "no such photo" )
 		return
@@ -79,7 +79,7 @@ func ( handlers *Handlers ) householdPhoto( c fiber.Ctx , in *householdPhotoPath
 		err = handlers.sendFile( c , file )
 		return
 	}
-	reader , open_err := models.OpenFile( handlers.cfg() , file )
+	reader , open_err := models.OpenFile( handlers.store( c ) , file )
 	if errors.Is( open_err , models.ErrFileMissing ) {
 		err = notFound( c , "no such photo" )
 		return

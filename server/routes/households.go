@@ -7,6 +7,7 @@ import (
 	fiber "github.com/gofiber/fiber/v3"
 
 	logs "qrcodeorganizer/server/logs"
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -33,11 +34,11 @@ type householdRow struct {
 
 func ( householdRow ) APIName() ( name string ) { name = "Household"; return }
 
-func ( handlers *Handlers ) householdRowFor( household *models.Household , user_id uint64 ) ( row householdRow ) {
+func ( handlers *Handlers ) householdRowFor( store *db.Store , household *models.Household , user_id uint64 ) ( row householdRow ) {
 	members := []memberRow{}
 	for member_id , role := range household.Members {
 		name := ""
-		if user , err := models.GetUser( handlers.Store , member_id ); err == nil { name = user.DisplayName }
+		if user , err := models.GetUser( store , member_id ); err == nil { name = user.DisplayName }
 		members = append( members , memberRow{ UserID: member_id , DisplayName: name , Role: role } )
 	}
 	sort.Slice( members , func( i int , j int ) bool { return members[ i ].UserID < members[ j ].UserID } )
@@ -65,10 +66,10 @@ type listHouseholdsReply struct {
 // )
 func ( handlers *Handlers ) listHouseholds( c fiber.Ctx , in *Page ) ( reply *listHouseholdsReply , err error ) {
 	user_id := security.UserFrom( c ).ID
-	households , err := models.ListHouseholds( handlers.Store , user_id )
+	households , err := models.ListHouseholds( handlers.store( c ) , user_id )
 	if err != nil { return }
 	rows := []householdRow{}
-	for _ , household := range households { rows = append( rows , handlers.householdRowFor( household , user_id ) ) }
+	for _ , household := range households { rows = append( rows , handlers.householdRowFor( handlers.store( c ) , household , user_id ) ) }
 	reply = &listHouseholdsReply{}
 	reply.Households , reply.Paged = cutPage( rows , *in )
 	return
@@ -85,10 +86,10 @@ type createHouseholdRequest struct {
 // )
 func ( handlers *Handlers ) createHousehold( c fiber.Ctx , in *createHouseholdRequest ) ( reply *householdRow , err error ) {
 	user_id := security.UserFrom( c ).ID
-	household , create_err := models.CreateHousehold( handlers.Store , in.Name , user_id )
+	household , create_err := models.CreateHousehold( handlers.store( c ) , in.Name , user_id )
 	if err = inventoryRefusal( create_err , "" ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "household created" , fiber.Map{ "household_id": household.ID } )
-	row := handlers.householdRowFor( household , user_id )
+	row := handlers.householdRowFor( handlers.store( c ) , household , user_id )
 	reply = &row
 	return
 }
@@ -101,7 +102,7 @@ func ( handlers *Handlers ) createHousehold( c fiber.Ctx , in *createHouseholdRe
 func ( handlers *Handlers ) getHousehold( c fiber.Ctx , in *householdPath ) ( reply *householdRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	row := handlers.householdRowFor( household , security.UserFrom( c ).ID )
+	row := handlers.householdRowFor( handlers.store( c ) , household , security.UserFrom( c ).ID )
 	reply = &row
 	return
 }
@@ -118,9 +119,9 @@ type renameHouseholdRequest struct {
 // )
 func ( handlers *Handlers ) renameHousehold( c fiber.Ctx , in *renameHouseholdRequest ) ( reply *householdRow , err error ) {
 	if _ , _ , err = handlers.household( c , in.HouseholdID , needEdit ); err != nil { return }
-	household , rename_err := models.RenameHousehold( handlers.Store , in.HouseholdID , in.Name )
+	household , rename_err := models.RenameHousehold( handlers.store( c ) , in.HouseholdID , in.Name )
 	if err = inventoryRefusal( rename_err , "no such household" ); err != nil { return }
-	row := handlers.householdRowFor( household , security.UserFrom( c ).ID )
+	row := handlers.householdRowFor( handlers.store( c ) , household , security.UserFrom( c ).ID )
 	reply = &row
 	return
 }
@@ -133,7 +134,7 @@ func ( handlers *Handlers ) renameHousehold( c fiber.Ctx , in *renameHouseholdRe
 // )
 func ( handlers *Handlers ) deleteHousehold( c fiber.Ctx , in *householdPath ) ( reply *okReply , err error ) {
 	if _ , _ , err = handlers.household( c , in.HouseholdID , needOwner ); err != nil { return }
-	if err = models.DeleteHousehold( handlers.Store , in.HouseholdID ); err != nil { return }
+	if err = models.DeleteHousehold( handlers.store( c ) , in.HouseholdID ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "household deleted" , fiber.Map{ "household_id": in.HouseholdID } )
 	reply = &okReply{ Ok: true }
 	return
@@ -154,10 +155,10 @@ type setMemberRequest struct {
 // )
 func ( handlers *Handlers ) setHouseholdMember( c fiber.Ctx , in *setMemberRequest ) ( reply *householdRow , err error ) {
 	if _ , _ , err = handlers.household( c , in.HouseholdID , needOwner ); err != nil { return }
-	household , set_err := models.SetMember( handlers.Store , in.HouseholdID , in.UserID , in.Role )
+	household , set_err := models.SetMember( handlers.store( c ) , in.HouseholdID , in.UserID , in.Role )
 	if err = inventoryRefusal( set_err , "no such household" ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "household member set" , fiber.Map{ "household_id": in.HouseholdID , "user_id": in.UserID , "role": in.Role } )
-	row := handlers.householdRowFor( household , security.UserFrom( c ).ID )
+	row := handlers.householdRowFor( handlers.store( c ) , household , security.UserFrom( c ).ID )
 	reply = &row
 	return
 }
@@ -170,7 +171,7 @@ func ( handlers *Handlers ) setHouseholdMember( c fiber.Ctx , in *setMemberReque
 // )
 func ( handlers *Handlers ) leaveHousehold( c fiber.Ctx , in *householdPath ) ( reply *okReply , err error ) {
 	if _ , _ , err = handlers.household( c , in.HouseholdID , needRead ); err != nil { return }
-	_ , leave_err := models.SetMember( handlers.Store , in.HouseholdID , security.UserFrom( c ).ID , "" )
+	_ , leave_err := models.SetMember( handlers.store( c ) , in.HouseholdID , security.UserFrom( c ).ID , "" )
 	if err = inventoryRefusal( leave_err , "no such household" ); err != nil { return }
 	reply = &okReply{ Ok: true }
 	return
@@ -189,9 +190,9 @@ type setColorsRequest struct {
 // )
 func ( handlers *Handlers ) setHouseholdColors( c fiber.Ctx , in *setColorsRequest ) ( reply *householdRow , err error ) {
 	if _ , _ , err = handlers.household( c , in.HouseholdID , needEdit ); err != nil { return }
-	household , set_err := models.SetColors( handlers.Store , in.HouseholdID , in.Colors )
+	household , set_err := models.SetColors( handlers.store( c ) , in.HouseholdID , in.Colors )
 	if err = inventoryRefusal( set_err , "no such household" ); err != nil { return }
-	row := handlers.householdRowFor( household , security.UserFrom( c ).ID )
+	row := handlers.householdRowFor( handlers.store( c ) , household , security.UserFrom( c ).ID )
 	reply = &row
 	return
 }
@@ -214,9 +215,9 @@ func ( handlers *Handlers ) setHouseholdFields( c fiber.Ctx , in *setFieldsReque
 		err = refuse( fiber.StatusBadRequest , "reminder_days must be 0-365" )
 		return
 	}
-	household , set_err := models.SetFields( handlers.Store , in.HouseholdID , in.Fields , in.ReminderDays )
+	household , set_err := models.SetFields( handlers.store( c ) , in.HouseholdID , in.Fields , in.ReminderDays )
 	if err = inventoryRefusal( set_err , "no such household" ); err != nil { return }
-	row := handlers.householdRowFor( household , security.UserFrom( c ).ID )
+	row := handlers.householdRowFor( handlers.store( c ) , household , security.UserFrom( c ).ID )
 	reply = &row
 	return
 }

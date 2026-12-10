@@ -7,18 +7,22 @@ import (
 
 	config "qrcodeorganizer/server/config"
 	db "qrcodeorganizer/server/db"
+	instances "qrcodeorganizer/server/instances"
 	models "qrcodeorganizer/server/models"
 )
 
 // Emit is how a job says something happened (webhooks.Dispatcher.Emit), handed
-// in so this package does not need the webhooks one.
-type Emit func( event string , data map[string]any )
+// in so this package does not need the webhooks one. The event goes to the
+// webhooks of the database it is about.
+type Emit func( store *db.Store , event string , data map[string]any )
 
 // Inventory registers the organizer's own jobs: the reminders that stand in
-// for email, and clearing out Trash and old drafts.
-func Inventory( registry *Registry , store *db.Store , settings *config.Holder , emit Emit ) {
-	registry.Register( "reminders" , time.Hour , reminders( store , settings , emit ) )
-	registry.Register( "inventory-trash" , time.Hour , inventoryTrash( store , settings ) )
+// for email, and clearing out Trash and old drafts. Each instance has its own
+// households, so both run once per database (PerScope); control.db holds no
+// inventory, and there they find nothing to do.
+func Inventory( registry *Registry , manager *instances.Manager , settings *config.Holder , emit Emit ) {
+	registry.Register( "reminders" , time.Hour , PerScope( manager , func( store *db.Store ) Func { return reminders( store , settings , emit ) } ) )
+	registry.Register( "inventory-trash" , time.Hour , PerScope( manager , func( store *db.Store ) Func { return inventoryTrash( store , settings ) } ) )
 }
 
 // reminders looks at every item once an hour and tells each member of its
@@ -59,7 +63,7 @@ func reminders( store *db.Store , settings *config.Holder , emit Emit ) ( run Fu
 						sent += 1
 						if event != "" {
 							data[ "due" ] = due
-							emit( event , data )
+							emit( store , event , data )
 						}
 					}
 				}

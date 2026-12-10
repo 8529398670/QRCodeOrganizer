@@ -5,6 +5,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -30,11 +31,11 @@ type sheetRow struct {
 
 func ( sheetRow ) APIName() ( name string ) { name = "PrintRun"; return }
 
-func ( handlers *Handlers ) sheetRow( sheet *models.LabelSheet ) ( row sheetRow , err error ) {
+func ( handlers *Handlers ) sheetRow( store *db.Store , sheet *models.LabelSheet ) ( row sheetRow , err error ) {
 	row = sheetRow{ ID: sheet.ID , Layout: sheet.Layout , Palette: sheet.Palette , Codes: []string{} , Names: sheet.Names , CreatedAt: sheet.CreatedAt }
 	if row.Names == nil { row.Names = []string{} }
 	for _ , code := range sheet.Codes { row.Codes = append( row.Codes , models.FormatCode( code ) ) }
-	row.Used , err = models.SheetUse( handlers.Store , sheet )
+	row.Used , err = models.SheetUse( store , sheet )
 	return
 }
 
@@ -56,11 +57,11 @@ type listSheetsRequest struct {
 func ( handlers *Handlers ) listSheets( c fiber.Ctx , in *listSheetsRequest ) ( reply *listSheetsReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	sheets , err := models.ListSheets( handlers.Store , household.ID )
+	sheets , err := models.ListSheets( handlers.store( c ) , household.ID )
 	if err != nil { return }
 	rows := []sheetRow{}
 	for index := len( sheets ) - 1 ; index >= 0 ; index-- {
-		row , row_err := handlers.sheetRow( sheets[ index ] )
+		row , row_err := handlers.sheetRow( handlers.store( c ) , sheets[ index ] )
 		if row_err != nil {
 			err = row_err
 			return
@@ -89,9 +90,9 @@ type createSheetRequest struct {
 func ( handlers *Handlers ) createSheet( c fiber.Ctx , in *createSheetRequest ) ( reply *sheetRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	sheet , create_err := models.CreateSheet( handlers.Store , household.ID , security.UserFrom( c ).ID , in.Layout , in.Palette , in.Count , in.Names )
+	sheet , create_err := models.CreateSheet( handlers.store( c ) , household.ID , security.UserFrom( c ).ID , in.Layout , in.Palette , in.Count , in.Names )
 	if err = inventoryRefusal( create_err , "" ); err != nil { return }
-	row , err := handlers.sheetRow( sheet )
+	row , err := handlers.sheetRow( handlers.store( c ) , sheet )
 	if err != nil { return }
 	reply = &row
 	return
@@ -106,7 +107,7 @@ func ( handlers *Handlers ) createSheet( c fiber.Ctx , in *createSheetRequest ) 
 func ( handlers *Handlers ) deleteSheet( c fiber.Ctx , in *sheetPath ) ( reply *okReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	if err = inventoryRefusal( models.DeleteSheet( handlers.Store , household.ID , in.SheetID ) , "no such print run" ); err != nil { return }
+	if err = inventoryRefusal( models.DeleteSheet( handlers.store( c ) , household.ID , in.SheetID ) , "no such print run" ); err != nil { return }
 	reply = &okReply{ Ok: true }
 	return
 }
@@ -139,7 +140,7 @@ func ( handlers *Handlers ) reprintLabels( c fiber.Ctx , in *reprintRequest ) ( 
 	if err != nil { return }
 	reply = &reprintReply{ Labels: []reprintRow{} }
 	for _ , label_id := range in.LabelIDs {
-		label , get_err := models.GetLabel( handlers.Store , label_id )
+		label , get_err := models.GetLabel( handlers.store( c ) , label_id )
 		if get_err != nil || label.HouseholdID != household.ID || label.InTrash() { continue }
 		flags := label.Flags
 		if flags == nil { flags = []string{} }

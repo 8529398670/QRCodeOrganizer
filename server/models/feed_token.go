@@ -3,11 +3,13 @@ package models
 // A calendar feed: an address a phone's calendar subscribes to, listing the
 // expiry dates and loan due dates of the households its owner is in. Calendar
 // apps cannot sign in, so the address itself is the credential, shaped
-// <id>.<secret> like the other ways in, and only the secret's hash is kept.
+// <scope>.<id>.<secret> like the other ways in (the scope names the instance
+// it was made in), and only the secret's hash is kept. An address from before
+// instances, <id>.<secret>, works only where the database still takes
+// two-part credentials.
 // Making a new one, or switching it off, ends the old address.
 
 import (
-	strings "strings"
 	time "time"
 
 	db "qrcodeorganizer/server/db"
@@ -32,7 +34,7 @@ func IssueFeedToken( store *db.Store , user_id uint64 ) ( credential string , er
 		tx_err = tx.Put( db.BucketFeedTokens , []byte( id ) , FeedToken{ ID: id , UserID: user_id , SecretHash: encryption.Sha256Hex( secret ) , CreatedAt: time.Now().UTC() } )
 		return
 	} )
-	if err == nil { credential = id + "." + secret }
+	if err == nil { credential = joinCredential( store , id , secret ) }
 	return
 }
 
@@ -55,8 +57,8 @@ func HasFeedToken( store *db.Store , user_id uint64 ) ( has bool , err error ) {
 
 // ResolveFeedToken is the account a feed address belongs to, or 0.
 func ResolveFeedToken( store *db.Store , credential string ) ( user_id uint64 ) {
-	id , secret , found := strings.Cut( credential , "." )
-	if found == false || id == "" || secret == "" { return }
+	id , secret , ok := splitCredential( store , credential )
+	if ok == false { return }
 	token := &FeedToken{}
 	if store.Get( db.BucketFeedTokens , []byte( id ) , token ) != nil { return }
 	if encryption.ConstantTimeEqual( token.SecretHash , encryption.Sha256Hex( secret ) ) == false { return }

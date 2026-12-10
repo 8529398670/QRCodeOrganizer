@@ -6,6 +6,7 @@ import (
 	fiber "github.com/gofiber/fiber/v3"
 
 	apidoc "qrcodeorganizer/server/apidoc"
+	db "qrcodeorganizer/server/db"
 	logs "qrcodeorganizer/server/logs"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
@@ -34,23 +35,23 @@ type myAIReply struct {
 	ModelsError    string          `json:"models_error,omitempty" jsonschema_description:"Why the model list could not be loaded, when a save tried."`
 }
 
-func ( handlers *Handlers ) myAIReply( user_id uint64 ) ( reply *myAIReply ) {
-	own := models.GetUserAI( handlers.Store , user_id )
-	owner_id , _ := models.OwnerID( handlers.Store )
-	server_provider , server_model , server_effort := handlers.serverChoice()
+func ( handlers *Handlers ) myAIReply( store *db.Store , user_id uint64 ) ( reply *myAIReply ) {
+	own := models.GetUserAI( store , user_id )
+	owner_id , _ := models.OwnerID( store )
+	server_provider , server_model , server_effort := handlers.serverChoice( store )
 	reply = &myAIReply{
-		aiStatusReply:  *handlers.aiStatusFor( user_id ),
+		aiStatusReply:  *handlers.aiStatusFor( store , user_id ),
 		OwnKeySet:      own.KeySet(),
 		Last4:          own.Last4,
 		SetAt:          own.SetAt,
 		OwnProvider:    own.Service(),
 		OwnModel:       own.Model,
 		OwnEffort:      own.Effort,
-		SharedAllowed:  user_id == owner_id || models.GetAIPolicy( handlers.Store ).MayUseShared( user_id ),
+		SharedAllowed:  user_id == owner_id || models.GetAIPolicy( store ).MayUseShared( user_id ),
 		ServerProvider: server_provider,
 		ServerModel:    server_model,
 		ServerEffort:   server_effort,
-		Providers:      handlers.aiProviders( handlers.ownDefault ),
+		Providers:      handlers.aiProviders( store , func( provider string ) ( string , string ) { return handlers.ownDefault( store , provider ) } ),
 	}
 	return
 }
@@ -62,7 +63,7 @@ func ( handlers *Handlers ) myAIReply( user_id uint64 ) ( reply *myAIReply ) {
 //     mcp="my_ai_settings", read_only=True,
 // )
 func ( handlers *Handlers ) myAISettings( c fiber.Ctx , _ *apidoc.None ) ( reply *myAIReply , err error ) {
-	reply = handlers.myAIReply( security.UserFrom( c ).ID )
+	reply = handlers.myAIReply( handlers.store( c ) , security.UserFrom( c ).ID )
 	return
 }
 
@@ -86,16 +87,16 @@ type setMyAIRequest struct {
 func ( handlers *Handlers ) setMyAI( c fiber.Ctx , in *setMyAIRequest ) ( reply *myAIReply , err error ) {
 	user_id := security.UserFrom( c ).ID
 	change := models.AIChange{ Provider: in.Provider , APIKey: in.APIKey , RemoveKey: in.RemoveKey , Model: in.Model , Effort: in.Effort }
-	settings , set_err := models.SetUserAI( handlers.Store , handlers.cfg().SecretKey , user_id , change )
+	settings , set_err := models.SetUserAI( handlers.store( c ) , user_id , change )
 	if err = inventoryRefusal( set_err , "" ); err != nil { return }
 	models_error := ""
 	if in.RemoveKey {
 		handlers.audit( c , logs.KindAdmin , "own ai key removed" , fiber.Map{} )
 	} else if in.APIKey != nil && *in.APIKey != "" {
 		handlers.audit( c , logs.KindAdmin , "own ai key set" , fiber.Map{ "provider": settings.Service() } )
-		if refresh_err := handlers.refreshModels( settings.Service() , *in.APIKey ); refresh_err != nil { models_error = refresh_err.Error() }
+		if refresh_err := handlers.refreshModels( handlers.store( c ) , settings.Service() , *in.APIKey ); refresh_err != nil { models_error = refresh_err.Error() }
 	}
-	reply = handlers.myAIReply( user_id )
+	reply = handlers.myAIReply( handlers.store( c ) , user_id )
 	reply.ModelsError = models_error
 	return
 }
@@ -107,14 +108,13 @@ func ( handlers *Handlers ) setMyAI( c fiber.Ctx , in *setMyAIRequest ) ( reply 
 // )
 func ( handlers *Handlers ) refreshMyModels( c fiber.Ctx , in *refreshModelsRequest ) ( reply *myAIReply , err error ) {
 	user_id := security.UserFrom( c ).ID
-	cfg := handlers.cfg()
-	api_key , err := refreshKey( in.Provider , in.APIKey , models.GetUserAI( handlers.Store , user_id ) , func() ( string , error ) { return models.UserAPIKey( handlers.Store , cfg.SecretKey , user_id ) } )
+	api_key , err := refreshKey( in.Provider , in.APIKey , models.GetUserAI( handlers.store( c ) , user_id ) , func() ( string , error ) { return models.UserAPIKey( handlers.store( c ) , user_id ) } )
 	if err != nil { return }
-	if refresh_err := handlers.refreshModels( in.Provider , api_key ); refresh_err != nil {
+	if refresh_err := handlers.refreshModels( handlers.store( c ) , in.Provider , api_key ); refresh_err != nil {
 		err = refuse( fiber.StatusBadRequest , refresh_err.Error() )
 		return
 	}
-	reply = handlers.myAIReply( user_id )
+	reply = handlers.myAIReply( handlers.store( c ) , user_id )
 	return
 }
 
@@ -136,12 +136,12 @@ type aiAccessReply struct {
 	Paged
 }
 
-func ( handlers *Handlers ) aiAccessReply( page Page ) ( reply *aiAccessReply , err error ) {
-	users , err := models.ListUsers( handlers.Store )
+func ( handlers *Handlers ) aiAccessReply( store *db.Store , page Page ) ( reply *aiAccessReply , err error ) {
+	users , err := models.ListUsers( store )
 	if err != nil { return }
-	policy := models.GetAIPolicy( handlers.Store )
-	owner_id , _ := models.OwnerID( handlers.Store )
-	server_set := models.ServerAI( handlers.Store ).KeySet()
+	policy := models.GetAIPolicy( store )
+	owner_id , _ := models.OwnerID( store )
+	server_set := models.ServerAI( store ).KeySet()
 	rows := []aiAccessRow{}
 	for _ , user := range users {
 		if user.Disabled() { continue }
@@ -150,7 +150,7 @@ func ( handlers *Handlers ) aiAccessReply( page Page ) ( reply *aiAccessReply , 
 		rows = append( rows , aiAccessRow{
 			UserID: user.ID , DisplayName: user.DisplayName , Access: access ,
 			MayShare: user.ID == owner_id || policy.MayUseShared( user.ID ) ,
-			OwnKeySet: models.GetUserAI( handlers.Store , user.ID ).KeySet() ,
+			OwnKeySet: models.GetUserAI( store , user.ID ).KeySet() ,
 			Owner: user.ID == owner_id ,
 		} )
 	}
@@ -166,7 +166,7 @@ func ( handlers *Handlers ) aiAccessReply( page Page ) ( reply *aiAccessReply , 
 //     mcp="admin_list_ai_access", read_only=True,
 // )
 func ( handlers *Handlers ) listAIAccess( c fiber.Ctx , in *Page ) ( reply *aiAccessReply , err error ) {
-	reply , err = handlers.aiAccessReply( *in )
+	reply , err = handlers.aiAccessReply( handlers.store( c ) , *in )
 	return
 }
 
@@ -180,9 +180,9 @@ type aiDefaultRequest struct {
 //     mcp="admin_set_ai_default",
 // )
 func ( handlers *Handlers ) setAIDefault( c fiber.Ctx , in *aiDefaultRequest ) ( reply *aiAccessReply , err error ) {
-	if _ , err = models.SetAIDefault( handlers.Store , in.DefaultShared ); err != nil { return }
+	if _ , err = models.SetAIDefault( handlers.store( c ) , in.DefaultShared ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "ai key default set" , fiber.Map{ "default_shared": in.DefaultShared } )
-	reply , err = handlers.aiAccessReply( Page{} )
+	reply , err = handlers.aiAccessReply( handlers.store( c ) , Page{} )
 	return
 }
 
@@ -199,13 +199,13 @@ type aiAccessRequest struct {
 //     mcp="admin_set_ai_access",
 // )
 func ( handlers *Handlers ) setAIAccess( c fiber.Ctx , in *aiAccessRequest ) ( reply *aiAccessReply , err error ) {
-	_ , set_err := models.SetAIAccess( handlers.Store , in.UserID , in.Access )
+	_ , set_err := models.SetAIAccess( handlers.store( c ) , in.UserID , in.Access )
 	if set_err == models.ErrNoSuchUser {
 		err = refuse( fiber.StatusNotFound , "no such user" )
 		return
 	}
 	if err = inventoryRefusal( set_err , "" ); err != nil { return }
 	handlers.audit( c , logs.KindAdmin , "ai key access set" , fiber.Map{ "user_id": in.UserID , "access": in.Access } )
-	reply , err = handlers.aiAccessReply( Page{} )
+	reply , err = handlers.aiAccessReply( handlers.store( c ) , Page{} )
 	return
 }

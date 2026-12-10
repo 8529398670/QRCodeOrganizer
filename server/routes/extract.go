@@ -12,6 +12,7 @@ import (
 	ai "qrcodeorganizer/server/ai"
 	catalog "qrcodeorganizer/server/ai/catalog"
 	apidoc "qrcodeorganizer/server/apidoc"
+	db "qrcodeorganizer/server/db"
 	logs "qrcodeorganizer/server/logs"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
@@ -43,23 +44,23 @@ type aiPlan struct {
 // providerDefault is what an unpicked model and effort mean for a service:
 // config.yaml's ai.model and ai.effort for Anthropic, and for the others the
 // best match in the refreshed list, at the model's own effort.
-func ( handlers *Handlers ) providerDefault( provider string ) ( model string , effort string ) {
+func ( handlers *Handlers ) providerDefault( store *db.Store , provider string ) ( model string , effort string ) {
 	cfg := handlers.cfg()
 	if catalog.Normal( provider ) == catalog.Anthropic {
 		model , effort = cfg.AI.Model , cfg.AI.Effort
 		return
 	}
 	service , _ := catalog.Lookup( provider )
-	model = service.PickModel( models.AIModels( handlers.Store , provider ).Models )
+	model = service.PickModel( models.AIModels( store , provider ).Models )
 	return
 }
 
 // serverChoice is the service, model and effort the server's key reads
 // photos with.
-func ( handlers *Handlers ) serverChoice() ( provider string , model string , effort string ) {
-	server := models.ServerAI( handlers.Store )
+func ( handlers *Handlers ) serverChoice( store *db.Store ) ( provider string , model string , effort string ) {
+	server := models.ServerAI( store )
 	provider , model , effort = server.Service() , server.Model , server.Effort
-	default_model , default_effort := handlers.providerDefault( provider )
+	default_model , default_effort := handlers.providerDefault( store , provider )
 	if model == "" { model = default_model }
 	if effort == "" { effort = default_effort }
 	return
@@ -68,40 +69,40 @@ func ( handlers *Handlers ) serverChoice() ( provider string , model string , ef
 // ownDefault is what an unpicked model and effort mean for a person's own
 // key: the server's choice when it is the same service, else the service's
 // default.
-func ( handlers *Handlers ) ownDefault( provider string ) ( model string , effort string ) {
-	server_provider , server_model , server_effort := handlers.serverChoice()
+func ( handlers *Handlers ) ownDefault( store *db.Store , provider string ) ( model string , effort string ) {
+	server_provider , server_model , server_effort := handlers.serverChoice( store )
 	if catalog.Normal( provider ) == server_provider {
 		model , effort = server_model , server_effort
 		return
 	}
-	model , effort = handlers.providerDefault( provider )
+	model , effort = handlers.providerDefault( store , provider )
 	return
 }
 
-func ( handlers *Handlers ) ownChoice( own *models.AISettings ) ( provider string , model string , effort string ) {
+func ( handlers *Handlers ) ownChoice( store *db.Store , own *models.AISettings ) ( provider string , model string , effort string ) {
 	provider , model , effort = own.Service() , own.Model , own.Effort
-	default_model , default_effort := handlers.ownDefault( provider )
+	default_model , default_effort := handlers.ownDefault( store , provider )
 	if model == "" { model = default_model }
 	if effort == "" { effort = default_effort }
 	return
 }
 
-func ( handlers *Handlers ) aiPlanFor( user_id uint64 , open_key bool ) ( plan aiPlan , err error ) {
+func ( handlers *Handlers ) aiPlanFor( store *db.Store , user_id uint64 , open_key bool ) ( plan aiPlan , err error ) {
 	cfg := handlers.cfg()
 	plan.using = "none"
 	if cfg.AI.Enabled == false { return }
-	own := models.GetUserAI( handlers.Store , user_id )
+	own := models.GetUserAI( store , user_id )
 	if own.KeySet() {
 		plan.using = "own"
-		plan.provider , plan.model , plan.effort = handlers.ownChoice( own )
-		if open_key { plan.apiKey , err = models.UserAPIKey( handlers.Store , cfg.SecretKey , user_id ) }
+		plan.provider , plan.model , plan.effort = handlers.ownChoice( store , own )
+		if open_key { plan.apiKey , err = models.UserAPIKey( store , user_id ) }
 		return
 	}
-	owner_id , _ := models.OwnerID( handlers.Store )
-	if models.ServerAI( handlers.Store ).KeySet() && ( user_id == owner_id || models.GetAIPolicy( handlers.Store ).MayUseShared( user_id ) ) {
+	owner_id , _ := models.OwnerID( store )
+	if models.ServerAI( store ).KeySet() && ( user_id == owner_id || models.GetAIPolicy( store ).MayUseShared( user_id ) ) {
 		plan.using = "shared"
-		plan.provider , plan.model , plan.effort = handlers.serverChoice()
-		if open_key { plan.apiKey , err = models.ServerAPIKey( handlers.Store , cfg.SecretKey ) }
+		plan.provider , plan.model , plan.effort = handlers.serverChoice( store )
+		if open_key { plan.apiKey , err = models.ServerAPIKey( store ) }
 	}
 	return
 }
@@ -123,10 +124,10 @@ func providerName( id string ) ( name string ) {
 	return
 }
 
-func ( handlers *Handlers ) aiStatusFor( user_id uint64 ) ( reply *aiStatusReply ) {
+func ( handlers *Handlers ) aiStatusFor( store *db.Store , user_id uint64 ) ( reply *aiStatusReply ) {
 	cfg := handlers.cfg()
-	plan , _ := handlers.aiPlanFor( user_id , false )
-	reply = &aiStatusReply{ Enabled: cfg.AI.Enabled , KeySet: models.ServerAI( handlers.Store ).KeySet() , Using: plan.using ,
+	plan , _ := handlers.aiPlanFor( store , user_id , false )
+	reply = &aiStatusReply{ Enabled: cfg.AI.Enabled , KeySet: models.ServerAI( store ).KeySet() , Using: plan.using ,
 		Provider: plan.provider , ProviderName: providerName( plan.provider ) , Model: plan.model , Effort: plan.effort , DailyLimit: cfg.AI.DailyLimitPerHousehold }
 	reply.Ready = plan.using != "none" && plan.model != ""
 	return
@@ -139,7 +140,7 @@ func ( handlers *Handlers ) aiStatusFor( user_id uint64 ) ( reply *aiStatusReply
 //     mcp="ai_status", read_only=True,
 // )
 func ( handlers *Handlers ) getAIStatus( c fiber.Ctx , _ *apidoc.None ) ( reply *aiStatusReply , err error ) {
-	reply = handlers.aiStatusFor( security.UserFrom( c ).ID )
+	reply = handlers.aiStatusFor( handlers.store( c ) , security.UserFrom( c ).ID )
 	return
 }
 
@@ -160,10 +161,10 @@ type aiProviderRow struct {
 
 func ( aiProviderRow ) APIName() ( name string ) { name = "AIProvider"; return }
 
-func ( handlers *Handlers ) aiProviders( defaults func( provider string ) ( string , string ) ) ( rows []aiProviderRow ) {
+func ( handlers *Handlers ) aiProviders( store *db.Store , defaults func( provider string ) ( string , string ) ) ( rows []aiProviderRow ) {
 	rows = []aiProviderRow{}
 	for _ , service := range catalog.Providers {
-		list := models.AIModels( handlers.Store , service.ID )
+		list := models.AIModels( store , service.ID )
 		default_model , default_effort := defaults( service.ID )
 		rows = append( rows , aiProviderRow{ ID: service.ID , Name: service.Name , KeyHint: service.KeyHint , KeysURL: service.KeysURL ,
 			Efforts: service.Efforts , Models: list.Models , RefreshedAt: list.RefreshedAt , DefaultModel: default_model , DefaultEffort: default_effort } )
@@ -174,14 +175,14 @@ func ( handlers *Handlers ) aiProviders( defaults func( provider string ) ( stri
 var errNoModels = errors.New( "that key's service lists no models that can read photos" )
 
 // refreshModels loads a service's model list with a key and keeps it.
-func ( handlers *Handlers ) refreshModels( provider string , api_key string ) ( err error ) {
+func ( handlers *Handlers ) refreshModels( store *db.Store , provider string , api_key string ) ( err error ) {
 	found , err := ai.ListModels( context.Background() , provider , api_key )
 	if err != nil { return }
 	if len( found ) == 0 {
 		err = errNoModels
 		return
 	}
-	_ , err = models.SaveAIModels( handlers.Store , provider , found )
+	_ , err = models.SaveAIModels( store , provider , found )
 	return
 }
 
@@ -211,6 +212,14 @@ func refreshKey( provider string , typed *string , stored *models.AISettings , o
 
 // ---- The server's key (the owner's Settings card) -------------------------
 
+// The server's key lives in each instance's own database, beside the photos
+// it reads, so the owner sets it inside an instance, as its owner seat.
+// Control has no photos: there these routes answer like an unknown route.
+func serverKeyOutsideControl( c fiber.Ctx ) ( err error ) {
+	if security.InControl( c ) { err = refuse( fiber.StatusNotFound , "not found" ).coded( apidoc.CodeNotFound ) }
+	return
+}
+
 type aiKeyReply struct {
 	aiStatusReply
 	Last4        string          `json:"last4" jsonschema_description:"The key's last four characters, to tell keys apart."`
@@ -223,15 +232,15 @@ type aiKeyReply struct {
 	ModelsError  string          `json:"models_error,omitempty" jsonschema_description:"Why the model list could not be loaded, when a save or refresh tried."`
 }
 
-func ( handlers *Handlers ) aiKeyReply() ( reply *aiKeyReply ) {
+func ( handlers *Handlers ) aiKeyReply( store *db.Store ) ( reply *aiKeyReply ) {
 	cfg := handlers.cfg()
-	server := models.ServerAI( handlers.Store )
-	provider , model , effort := handlers.serverChoice()
+	server := models.ServerAI( store )
+	provider , model , effort := handlers.serverChoice( store )
 	reply = &aiKeyReply{
 		aiStatusReply: aiStatusReply{ Enabled: cfg.AI.Enabled , KeySet: server.KeySet() , Provider: provider , ProviderName: providerName( provider ) ,
 			Model: model , Effort: effort , DailyLimit: cfg.AI.DailyLimitPerHousehold , Ready: cfg.AI.Enabled && server.KeySet() && model != "" , Using: "shared" },
 		Last4: server.Last4 , SetAt: server.SetAt , ChosenModel: server.Model , ChosenEffort: server.Effort ,
-		AppModel: cfg.AI.Model , AppEffort: cfg.AI.Effort , Providers: handlers.aiProviders( handlers.providerDefault ),
+		AppModel: cfg.AI.Model , AppEffort: cfg.AI.Effort , Providers: handlers.aiProviders( store , func( provider string ) ( string , string ) { return handlers.providerDefault( store , provider ) } ),
 	}
 	if server.KeySet() == false { reply.Using = "none" }
 	return
@@ -244,7 +253,8 @@ func ( handlers *Handlers ) aiKeyReply() ( reply *aiKeyReply ) {
 //         "never shown again.",
 // )
 func ( handlers *Handlers ) getAIKey( c fiber.Ctx , _ *apidoc.None ) ( reply *aiKeyReply , err error ) {
-	reply = handlers.aiKeyReply()
+	if err = serverKeyOutsideControl( c ); err != nil { return }
+	reply = handlers.aiKeyReply( handlers.store( c ) )
 	return
 }
 
@@ -268,17 +278,17 @@ func ( in *setAIKeyRequest ) change() ( change models.AIChange ) {
 //         "service's model list.",
 // )
 func ( handlers *Handlers ) setAIKey( c fiber.Ctx , in *setAIKeyRequest ) ( reply *aiKeyReply , err error ) {
-	cfg := handlers.cfg()
-	settings , set_err := models.SetServerAI( handlers.Store , cfg.SecretKey , security.UserFrom( c ).ID , in.change() )
+	if err = serverKeyOutsideControl( c ); err != nil { return }
+	settings , set_err := models.SetServerAI( handlers.store( c ) , security.UserFrom( c ).ID , in.change() )
 	if err = inventoryRefusal( set_err , "" ); err != nil { return }
 	models_error := ""
 	if in.RemoveKey {
 		handlers.audit( c , logs.KindAdmin , "server ai key removed" , fiber.Map{} )
 	} else if in.APIKey != nil && *in.APIKey != "" {
 		handlers.audit( c , logs.KindAdmin , "server ai key set" , fiber.Map{ "provider": settings.Service() } )
-		if refresh_err := handlers.refreshModels( settings.Service() , *in.APIKey ); refresh_err != nil { models_error = refresh_err.Error() }
+		if refresh_err := handlers.refreshModels( handlers.store( c ) , settings.Service() , *in.APIKey ); refresh_err != nil { models_error = refresh_err.Error() }
 	}
-	reply = handlers.aiKeyReply()
+	reply = handlers.aiKeyReply( handlers.store( c ) )
 	reply.ModelsError = models_error
 	return
 }
@@ -294,14 +304,14 @@ type refreshModelsRequest struct {
 //         "the list for the screens.",
 // )
 func ( handlers *Handlers ) refreshServerModels( c fiber.Ctx , in *refreshModelsRequest ) ( reply *aiKeyReply , err error ) {
-	cfg := handlers.cfg()
-	api_key , err := refreshKey( in.Provider , in.APIKey , models.ServerAI( handlers.Store ) , func() ( string , error ) { return models.ServerAPIKey( handlers.Store , cfg.SecretKey ) } )
+	if err = serverKeyOutsideControl( c ); err != nil { return }
+	api_key , err := refreshKey( in.Provider , in.APIKey , models.ServerAI( handlers.store( c ) ) , func() ( string , error ) { return models.ServerAPIKey( handlers.store( c ) ) } )
 	if err != nil { return }
-	if refresh_err := handlers.refreshModels( in.Provider , api_key ); refresh_err != nil {
+	if refresh_err := handlers.refreshModels( handlers.store( c ) , in.Provider , api_key ); refresh_err != nil {
 		err = refuse( fiber.StatusBadRequest , refresh_err.Error() )
 		return
 	}
-	reply = handlers.aiKeyReply()
+	reply = handlers.aiKeyReply( handlers.store( c ) )
 	return
 }
 
@@ -342,7 +352,7 @@ func ( handlers *Handlers ) extractPhoto( c fiber.Ctx , in *extractRequest ) ( r
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
 	user_id := security.UserFrom( c ).ID
-	plan , err := handlers.aiPlanFor( user_id , true )
+	plan , err := handlers.aiPlanFor( handlers.store( c ) , user_id , true )
 	if err != nil { return }
 	if plan.using == "none" || plan.apiKey == "" {
 		err = refuse( fiber.StatusConflict , "Smart Photo Extraction is not set up for you: add your own AI key on your Account screen, or ask an admin to let you use the server's" )
@@ -352,12 +362,12 @@ func ( handlers *Handlers ) extractPhoto( c fiber.Ctx , in *extractRequest ) ( r
 		err = refuse( fiber.StatusConflict , "no model is picked for " + providerName( plan.provider ) + ": load its model list and pick one on the Account screen (your own key) or Settings (the server's)" )
 		return
 	}
-	label , get_err := models.GetLabel( handlers.Store , in.LabelID )
+	label , get_err := models.GetLabel( handlers.store( c ) , in.LabelID )
 	if get_err != nil || label.HouseholdID != household.ID || label.InTrash() {
 		err = refuse( fiber.StatusNotFound , "no such container" )
 		return
 	}
-	used , err := models.ExtractionsToday( handlers.Store , household.ID )
+	used , err := models.ExtractionsToday( handlers.store( c ) , household.ID )
 	if err != nil { return }
 	if plan.using == "shared" && used >= handlers.cfg().AI.DailyLimitPerHousehold {
 		err = refuse( fiber.StatusTooManyRequests , "this household has read as many photos as it may today" )
@@ -365,14 +375,14 @@ func ( handlers *Handlers ) extractPhoto( c fiber.Ctx , in *extractRequest ) ( r
 	}
 	photos := []string{ in.FileID }
 	if err = handlers.checkPhotos( c , household , &photos ); err != nil { return }
-	file , err := models.GetFile( handlers.Store , in.FileID )
+	file , err := models.GetFile( handlers.store( c ) , in.FileID )
 	if err != nil { return }
 	cfg := handlers.cfg()
 	if file.Size > int64( cfg.AI.MaxPhotoBytes ) {
 		err = refuse( fiber.StatusBadRequest , "that photo is too big to send: take it again at a smaller size" )
 		return
 	}
-	reader , err := models.OpenFile( cfg , file )
+	reader , err := models.OpenFile( handlers.store( c ) , file )
 	if err != nil { return }
 	photo , read_err := io.ReadAll( reader )
 	reader.Close()
@@ -387,20 +397,29 @@ func ( handlers *Handlers ) extractPhoto( c fiber.Ctx , in *extractRequest ) ( r
 	}
 	extraction := &models.Extraction{ HouseholdID: household.ID , LabelID: label.ID , FileID: file.ID , Status: ExtractionWorking ,
 		CreatedAt: time.Now().UTC() , CreatedBy: user_id , SharedKey: plan.using == "shared" }
-	if err = models.SaveExtraction( handlers.Store , extraction ); err != nil { return }
+	// The draft is finished after this request ends, so it borrows its own
+	// hold on this instance's database (the request's is given back when the
+	// request ends) and gives it back when the draft is saved.
+	store , release , err := handlers.Instances.Acquire( handlers.store( c ).Scope() )
+	if err != nil { return }
+	if err = models.SaveExtraction( store , extraction ); err != nil {
+		release()
+		return
+	}
 	handlers.audit( c , logs.KindAdmin , "photo sent to ai" , fiber.Map{ "household_id": household.ID , "label_id": label.ID , "file_id": file.ID , "key": plan.using , "provider": plan.provider , "model": plan.model } )
-	go handlers.runExtraction( *extraction , ai.Request{ Provider: plan.provider , APIKey: plan.apiKey , Model: plan.model , Effort: plan.effort , Photo: photo , Kind: kind , Hint: label.Name } )
+	go handlers.runExtraction( store , release , *extraction , ai.Request{ Provider: plan.provider , APIKey: plan.apiKey , Model: plan.model , Effort: plan.effort , Photo: photo , Kind: kind , Hint: label.Name } )
 	reply = newExtractionRow( extraction )
 	return
 }
 
 // runExtraction reads the photo and stores what came back, or why not.
-func ( handlers *Handlers ) runExtraction( extraction models.Extraction , request ai.Request ) {
+func ( handlers *Handlers ) runExtraction( store *db.Store , release func() , extraction models.Extraction , request ai.Request ) {
+	defer release()
 	defer func() {
 		if failure := recover(); failure != nil {
 			log.Printf( "[ai] extraction %d panicked: %v" , extraction.ID , failure )
 			extraction.Status , extraction.Error = models.ExtractionFailed , "something went wrong reading the photo"
-			models.SaveExtraction( handlers.Store , &extraction )
+			models.SaveExtraction( store , &extraction )
 		}
 	}()
 	result , err := ai.Extract( context.Background() , request )
@@ -410,7 +429,7 @@ func ( handlers *Handlers ) runExtraction( extraction models.Extraction , reques
 	} else {
 		extraction.Status , extraction.Summary , extraction.Items = models.ExtractionReady , result.Summary , result.Items
 	}
-	if save_err := models.SaveExtraction( handlers.Store , &extraction ); save_err != nil {
+	if save_err := models.SaveExtraction( store , &extraction ); save_err != nil {
 		log.Printf( "[ai] could not save extraction %d: %v" , extraction.ID , save_err )
 	}
 }
@@ -423,7 +442,7 @@ type extractionPath struct {
 func ( handlers *Handlers ) extraction( c fiber.Ctx , in *extractionPath , need string ) ( household *models.Household , extraction *models.Extraction , err error ) {
 	household , _ , err = handlers.household( c , in.HouseholdID , need )
 	if err != nil { return }
-	extraction , get_err := models.GetExtraction( handlers.Store , in.ExtractionID )
+	extraction , get_err := models.GetExtraction( handlers.store( c ) , in.ExtractionID )
 	if get_err != nil || extraction.HouseholdID != household.ID {
 		err = refuse( fiber.StatusNotFound , "no such draft" )
 	}
@@ -466,7 +485,7 @@ func ( handlers *Handlers ) acceptExtraction( c fiber.Ctx , in *acceptExtraction
 	} )
 	if err != nil { return }
 	extraction.Status = models.ExtractionAccepted
-	if err = models.SaveExtraction( handlers.Store , extraction ); err != nil { return }
+	if err = models.SaveExtraction( handlers.store( c ) , extraction ); err != nil { return }
 	reply = created
 	return
 }

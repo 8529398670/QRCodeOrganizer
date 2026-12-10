@@ -74,7 +74,7 @@ type AIChange struct {
 // apply changes settings in place. Picking another service needs a key for
 // it, unless there is no key to begin with; the old model and effort belong
 // to the old service and are dropped, unless this save names new ones.
-func ( settings *AISettings ) apply( secret_key string , user_id uint64 , change AIChange ) ( err error ) {
+func ( settings *AISettings ) apply( root string , user_id uint64 , change AIChange ) ( err error ) {
 	provider , _ := catalog.Lookup( settings.Provider )
 	new_key := ""
 	if change.APIKey != nil { new_key = strings.TrimSpace( *change.APIKey ) }
@@ -103,7 +103,7 @@ func ( settings *AISettings ) apply( secret_key string , user_id uint64 , change
 		settings.Key , settings.Last4 , settings.SetAt , settings.SetBy = "" , "" , nil , 0
 	} else if new_key != "" {
 		if err = provider.CheckKey( new_key ); err != nil { return }
-		sealed , seal_err := encryption.ChaChaEncryptString( encryption.SubKey( secret_key , encryption.PurposeAI ) , new_key )
+		sealed , seal_err := encryption.ChaChaEncryptString( encryption.SubKey( root , encryption.PurposeAI ) , new_key )
 		if seal_err != nil {
 			err = seal_err
 			return
@@ -115,9 +115,9 @@ func ( settings *AISettings ) apply( secret_key string , user_id uint64 , change
 	return
 }
 
-func ( settings *AISettings ) open( secret_key string ) ( api_key string , err error ) {
+func ( settings *AISettings ) open( root string ) ( api_key string , err error ) {
 	if settings.Key == "" { return }
-	api_key , err = encryption.ChaChaDecryptBase64String( encryption.SubKey( secret_key , encryption.PurposeAI ) , settings.Key )
+	api_key , err = encryption.ChaChaDecryptBase64String( encryption.SubKey( root , encryption.PurposeAI ) , settings.Key )
 	return
 }
 
@@ -131,15 +131,15 @@ func ServerAI( store *db.Store ) ( settings *AISettings ) {
 }
 
 // ServerAPIKey is the server's key, opened, or "" when none is set.
-func ServerAPIKey( store *db.Store , secret_key string ) ( api_key string , err error ) {
-	api_key , err = ServerAI( store ).open( secret_key )
+func ServerAPIKey( store *db.Store ) ( api_key string , err error ) {
+	api_key , err = ServerAI( store ).open( store.Root() )
 	return
 }
 
 // SetServerAI changes the server's key and choices.
-func SetServerAI( store *db.Store , secret_key string , user_id uint64 , change AIChange ) ( settings *AISettings , err error ) {
+func SetServerAI( store *db.Store , user_id uint64 , change AIChange ) ( settings *AISettings , err error ) {
 	settings = ServerAI( store )
-	if err = settings.apply( secret_key , user_id , change ); err != nil { return }
+	if err = settings.apply( store.Root() , user_id , change ); err != nil { return }
 	err = store.Put( db.BucketAppSecrets , aiSecretKey , settings )
 	return
 }
@@ -181,16 +181,16 @@ func GetUserAI( store *db.Store , user_id uint64 ) ( settings *AISettings ) {
 }
 
 // UserAPIKey is the person's own key, opened, or "" without one.
-func UserAPIKey( store *db.Store , secret_key string , user_id uint64 ) ( api_key string , err error ) {
-	api_key , err = GetUserAI( store , user_id ).open( secret_key )
+func UserAPIKey( store *db.Store , user_id uint64 ) ( api_key string , err error ) {
+	api_key , err = GetUserAI( store , user_id ).open( store.Root() )
 	return
 }
 
 // SetUserAI changes a person's own key and choices. An empty model or effort
 // goes back to the default.
-func SetUserAI( store *db.Store , secret_key string , user_id uint64 , change AIChange ) ( settings *AISettings , err error ) {
+func SetUserAI( store *db.Store , user_id uint64 , change AIChange ) ( settings *AISettings , err error ) {
 	settings = GetUserAI( store , user_id )
-	if err = settings.apply( secret_key , user_id , change ); err != nil { return }
+	if err = settings.apply( store.Root() , user_id , change ); err != nil { return }
 	err = store.Put( db.BucketAppSecrets , userAIKey( user_id ) , settings )
 	return
 }

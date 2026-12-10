@@ -19,6 +19,7 @@ import (
 	brand "qrcodeorganizer/server/brand"
 	config "qrcodeorganizer/server/config"
 	db "qrcodeorganizer/server/db"
+	instances "qrcodeorganizer/server/instances"
 	livereload "qrcodeorganizer/server/livereload"
 	errorpage "qrcodeorganizer/server/errorpage"
 	jobs "qrcodeorganizer/server/jobs"
@@ -37,18 +38,22 @@ import (
 // rather than reaching for package-level globals is what makes the handlers
 // testable and keeps the wiring visible in main.go.
 type Handlers struct {
-	Store *db.Store
+	// Instances is control.db and every instance's database. A handler
+	// never reaches for one itself: it reads the one its request is bound
+	// to, handlers.store( c ) (spec INST-7). Only the owner's Instances
+	// screen works on the registry.
+	Instances *instances.Manager
 	// Settings is the running configuration: read it through cfg(), once per
 	// request, since config.yaml can change while the server runs.
 	Settings *config.Holder
 	Guard    *security.Guard
 	Language *language.Language
 	Static   *static.Server
-	Pins     *models.AttemptGuard[ uint64 ]
+	Pins     *models.AttemptGuard[ models.ScopedID ]
 	// Codes counts wrong two-factor codes per account, wherever they are
 	// typed. Six digits with a window of three steps would otherwise fall to
 	// a patient guesser.
-	Codes *models.AttemptGuard[ uint64 ]
+	Codes *models.AttemptGuard[ models.ScopedID ]
 	// Per name typed, not per account, so a lockout does not say which names
 	// are real; and per address, across names.
 	PasswordNames     *models.AttemptGuard[ string ]
@@ -73,8 +78,9 @@ type Handlers struct {
 	// Webhooks is how a route says something happened (server/webhooks), set
 	// by main.go. Nil is fine: nothing is sent.
 	Webhooks *webhooks.Dispatcher
-	// LogStream is who has the Logs screen open with Live on, set by main.go.
-	LogStream *stream.Hub
+	// LogStreams is who has the Logs screen open with Live on, one hub per
+	// scope, set by main.go.
+	LogStreams *stream.Hubs
 	// ErrorPages is what a browser gets while the app is in maintenance mode,
 	// set by main.go. Nil is fine: everyone gets the JSON answer.
 	ErrorPages *errorpage.Pages
@@ -94,15 +100,15 @@ type Handlers struct {
 	readiness     readiness
 }
 
-func New( store *db.Store , settings *config.Holder , guard *security.Guard , lang *language.Language , static_server *static.Server , version string ) ( handlers *Handlers ) {
+func New( manager *instances.Manager , settings *config.Holder , guard *security.Guard , lang *language.Language , static_server *static.Server , version string ) ( handlers *Handlers ) {
 	handlers = &Handlers{
-		Store:    store,
+		Instances: manager,
 		Settings: settings,
 		Guard:    guard,
 		Language: lang,
 		Static:   static_server,
-		Pins:     models.NewAttemptGuard[ uint64 ]( models.AttemptMaxFailures ),
-		Codes:    models.NewAttemptGuard[ uint64 ]( models.AttemptMaxFailures ),
+		Pins:     models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
+		Codes:    models.NewAttemptGuard[ models.ScopedID ]( models.AttemptMaxFailures ),
 		PasswordNames:     models.NewAttemptGuard[ string ]( models.AttemptMaxFailures ),
 		PasswordAddresses: models.NewAttemptGuard[ string ]( passwordAddressMaxFailures ),
 		Version:  version,
@@ -162,6 +168,7 @@ func ( handlers *Handlers ) Register( app *fiber.App ) {
 	// a page; the link is spent by the POST that page sends when the person
 	// confirms. See auth.go and join.go.
 	app.Get( "/login/*" , handlers.ShowLoginPage )
+	app.Get( "/i/:scope" , handlers.ShowInstanceSignIn )
 	app.Get( "/join/*" , handlers.ShowJoinPage )
 	// The readable API and MCP references, for an app with no app.repo to
 	// link to (api_docs_md.go).
@@ -304,5 +311,12 @@ func jsonObjects[ T any ]( rows []T ) ( objects []map[string]any , err error ) {
 	if err != nil { return }
 	err = json.Unmarshal( encoded , &objects )
 	if objects == nil { objects = []map[string]any{} }
+	return
+}
+
+// store is the one database this request may read: its own instance's, or
+// control.db on the owner's own screens (security.StoreFrom).
+func ( handlers *Handlers ) store( c fiber.Ctx ) ( store *db.Store ) {
+	store = security.StoreFrom( c )
 	return
 }

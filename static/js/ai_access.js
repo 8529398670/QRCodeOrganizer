@@ -3,7 +3,7 @@
 // bring their own". Someone with their own key always uses it first.
 const AiAccess = {
   init( me ) {
-    if ( me.role !== "admin" ) return;
+    if ( !App.isAdmin( me ) || me.scope === "c" ) return;
     Dom.show( Dom.get( "ai-access-panel" ) , true );
     Dom.get( "ai-access-default" ).addEventListener( "change" , ( event ) => this.setDefault( event.target.checked , true ) );
     window.addEventListener( "nav" , ( event ) => { if ( event.detail.screen === "users" ) this.refresh(); } );

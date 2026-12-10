@@ -39,9 +39,9 @@ type scanReply struct {
 func ( handlers *Handlers ) scanCode( c fiber.Ctx , in *scanRequest ) ( reply *scanReply , err error ) {
 	reply = &scanReply{ Kind: "unknown" , Code: in.Code }
 	if code , ok := models.NormalizeCode( in.Code ); ok { reply.Code = models.FormatCode( code ) }
-	entry , lookup_err := models.LookupCode( handlers.Store , in.Code )
+	entry , lookup_err := models.LookupCode( handlers.store( c ) , in.Code )
 	if lookup_err != nil { return }
-	household , get_err := models.GetHousehold( handlers.Store , entry.HouseholdID )
+	household , get_err := models.GetHousehold( handlers.store( c ) , entry.HouseholdID )
 	if get_err != nil { return }
 	role := household.RoleOf( security.UserFrom( c ).ID )
 	if role == "" { return }
@@ -52,7 +52,7 @@ func ( handlers *Handlers ) scanCode( c fiber.Ctx , in *scanRequest ) ( reply *s
 		reply.Kind = "unassigned"
 		return
 	}
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	label , known := found.labels[ entry.LabelID ]
 	if known == false {
@@ -93,11 +93,11 @@ type searchReply struct {
 //     mcp="search_inventory", read_only=True,
 // )
 func ( handlers *Handlers ) searchInventory( c fiber.Ctx , in *searchRequest ) ( reply *searchReply , err error ) {
-	households , err := models.ListHouseholds( handlers.Store , security.UserFrom( c ).ID )
+	households , err := models.ListHouseholds( handlers.store( c ) , security.UserFrom( c ).ID )
 	if err != nil { return }
 	hits := []searchHit{}
 	for _ , household := range households {
-		found , load_err := handlers.loadInventory( household )
+		found , load_err := handlers.loadInventory( handlers.store( c ) , household )
 		if load_err != nil {
 			err = load_err
 			return

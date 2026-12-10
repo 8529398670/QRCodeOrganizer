@@ -3,6 +3,7 @@ package routes
 import (
 	fiber "github.com/gofiber/fiber/v3"
 
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -32,7 +33,7 @@ type listLocationsReply struct {
 func ( handlers *Handlers ) listLocations( c fiber.Ctx , in *listLocationsRequest ) ( reply *listLocationsReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	rows := []locationRow{}
 	for _ , location := range found.locations {
@@ -58,14 +59,14 @@ type createLocationRequest struct {
 func ( handlers *Handlers ) createLocation( c fiber.Ctx , in *createLocationRequest ) ( reply *locationRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	location , create_err := models.CreateLocation( handlers.Store , household.ID , in.Name , in.ParentID )
+	location , create_err := models.CreateLocation( handlers.store( c ) , household.ID , in.Name , in.ParentID )
 	if err = inventoryRefusal( create_err , "no such parent location" ); err != nil { return }
-	reply , err = handlers.locationReply( household , location )
+	reply , err = handlers.locationReply( handlers.store( c ) , household , location )
 	return
 }
 
-func ( handlers *Handlers ) locationReply( household *models.Household , location *models.Location ) ( reply *locationRow , err error ) {
-	found , err := handlers.loadInventory( household )
+func ( handlers *Handlers ) locationReply( store *db.Store , household *models.Household , location *models.Location ) ( reply *locationRow , err error ) {
+	found , err := handlers.loadInventory( store , household )
 	if err != nil { return }
 	row := found.locationRow( location )
 	reply = &row
@@ -87,9 +88,9 @@ type updateLocationRequest struct {
 func ( handlers *Handlers ) updateLocation( c fiber.Ctx , in *updateLocationRequest ) ( reply *locationRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	location , update_err := models.UpdateLocation( handlers.Store , household.ID , in.LocationID , in.Name , in.ParentID )
+	location , update_err := models.UpdateLocation( handlers.store( c ) , household.ID , in.LocationID , in.Name , in.ParentID )
 	if err = inventoryRefusal( update_err , "no such location" ); err != nil { return }
-	reply , err = handlers.locationReply( household , location )
+	reply , err = handlers.locationReply( handlers.store( c ) , household , location )
 	return
 }
 
@@ -119,8 +120,8 @@ func ( handlers *Handlers ) restoreLocation( c fiber.Ctx , in *locationPath ) ( 
 func ( handlers *Handlers ) trashLocation( c fiber.Ctx , in *locationPath , trashed bool ) ( reply *locationRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	location , trash_err := models.TrashLocation( handlers.Store , household.ID , in.LocationID , security.UserFrom( c ).ID , trashed )
+	location , trash_err := models.TrashLocation( handlers.store( c ) , household.ID , in.LocationID , security.UserFrom( c ).ID , trashed )
 	if err = inventoryRefusal( trash_err , "no such location" ); err != nil { return }
-	reply , err = handlers.locationReply( household , location )
+	reply , err = handlers.locationReply( handlers.store( c ) , household , location )
 	return
 }

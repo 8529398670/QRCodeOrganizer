@@ -5,6 +5,7 @@ import (
 	strings "strings"
 	time "time"
 
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 )
 
@@ -18,15 +19,15 @@ type inventory struct {
 	items     []*models.Item
 }
 
-func ( handlers *Handlers ) loadInventory( household *models.Household ) ( found *inventory , err error ) {
+func ( handlers *Handlers ) loadInventory( store *db.Store , household *models.Household ) ( found *inventory , err error ) {
 	found = &inventory{ household: household , locations: map[uint64]*models.Location{} , labels: map[uint64]*models.Label{} }
-	locations , err := models.ListLocations( handlers.Store , household.ID )
+	locations , err := models.ListLocations( store , household.ID )
 	if err != nil { return }
 	for _ , location := range locations { found.locations[ location.ID ] = location }
-	labels , err := models.ListLabels( handlers.Store , household.ID )
+	labels , err := models.ListLabels( store , household.ID )
 	if err != nil { return }
 	for _ , label := range labels { found.labels[ label.ID ] = label }
-	found.items , err = models.ListItems( handlers.Store , household.ID )
+	found.items , err = models.ListItems( store , household.ID )
 	return
 }
 

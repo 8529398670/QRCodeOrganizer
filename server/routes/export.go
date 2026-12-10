@@ -12,6 +12,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -48,7 +49,7 @@ func csvSafe( value string ) ( safe string ) {
 func ( handlers *Handlers ) exportCSV( c fiber.Ctx , in *householdPath ) ( err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	header := append( []string{} , exportColumns... )
 	for _ , field := range household.Fields { header = append( header , field.Name ) }
@@ -139,7 +140,7 @@ func ( handlers *Handlers ) importCSV( c fiber.Ctx , in *importRequest ) ( reply
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
 	user_id := security.UserFrom( c ).ID
-	file , get_err := models.GetFile( handlers.Store , in.FileID )
+	file , get_err := models.GetFile( handlers.store( c ) , in.FileID )
 	if get_err != nil || file.Deleted() || file.State != models.FileReady || file.UserID != user_id {
 		err = refuse( fiber.StatusBadRequest , "no such file: upload the CSV first, then name its file id" )
 		return
@@ -148,7 +149,7 @@ func ( handlers *Handlers ) importCSV( c fiber.Ctx , in *importRequest ) ( reply
 		err = refuse( fiber.StatusBadRequest , "that spreadsheet is over 20 MB" )
 		return
 	}
-	reader , err := models.OpenFile( handlers.cfg() , file )
+	reader , err := models.OpenFile( handlers.store( c ) , file )
 	if err != nil { return }
 	defer reader.Close()
 	raw , err := io.ReadAll( reader )
@@ -178,9 +179,9 @@ func ( handlers *Handlers ) importCSV( c fiber.Ctx , in *importRequest ) ( reply
 		return
 	}
 	reply = &importReply{ Skipped: []string{} }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
-	importer := &importer{ handlers: handlers , household: household , found: found , user_id: user_id , reply: reply }
+	importer := &importer{ store: handlers.store( c ) , household: household , found: found , user_id: user_id , reply: reply }
 	for number , record := range records[ 1: ] {
 		cell := func( column string ) ( value string ) {
 			if index , has := columns[ column ]; has && index < len( record ) { value = strings.TrimPrefix( strings.TrimSpace( record[ index ] ) , "'" ) }
@@ -195,7 +196,7 @@ func ( handlers *Handlers ) importCSV( c fiber.Ctx , in *importRequest ) ( reply
 }
 
 type importer struct {
-	handlers  *Handlers
+	store     *db.Store
 	household *models.Household
 	found     *inventory
 	user_id   uint64
@@ -223,7 +224,7 @@ func ( importer *importer ) location( path string ) ( location_id uint64 , err e
 			location_id = known
 			continue
 		}
-		made , make_err := models.CreateLocation( importer.handlers.Store , importer.household.ID , part , location_id )
+		made , make_err := models.CreateLocation( importer.store , importer.household.ID , part , location_id )
 		if make_err != nil {
 			err = make_err
 			return
@@ -260,7 +261,7 @@ func ( importer *importer ) label( name string , code string , color string , lo
 	changes := models.LabelChanges{ Name: &name , LocationID: &location_id }
 	color = strings.ToLower( color )
 	if models.ValidColor( color ) { changes.Color = &color }
-	made , err := models.CreateLabel( importer.handlers.Store , importer.household.ID , importer.user_id , "" , changes )
+	made , err := models.CreateLabel( importer.store , importer.household.ID , importer.user_id , "" , changes )
 	if err != nil { return }
 	importer.labels[ "name:" + strings.ToLower( name ) ] = made.ID
 	importer.reply.Containers += 1
@@ -314,7 +315,7 @@ func ( importer *importer ) add( cell func( string ) string , record []string , 
 		}
 		changes.Fields = &values
 	}
-	_ , err = models.CreateItems( importer.handlers.Store , importer.household , label_id , importer.user_id , []models.ItemChanges{ changes } )
+	_ , err = models.CreateItems( importer.store , importer.household , label_id , importer.user_id , []models.ItemChanges{ changes } )
 	if err == nil { importer.reply.Items += 1 }
 	return
 }

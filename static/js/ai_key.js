@@ -1,4 +1,5 @@
-// The server's AI key card on Settings, for the owner: Smart Photo
+// The server's AI key card on Settings, for the owner inside an instance (the
+// key lives in each instance's own database): Smart Photo
 // Extraction sends photos with it, to the service it belongs to (see
 // ai_form.js). The key goes to the server once and is never shown again; the
 // card only learns whether one is set.
@@ -6,7 +7,7 @@ const AiKey = {
   form: null,
 
   init( me ) {
-    if ( !me.is_owner ) return;
+    if ( !me.is_owner || me.scope === "c" ) return;
     Dom.show( Dom.get( "ai-key-card" ) , true );
     this.form = new AiForm( "ai-key" , "/api/owner/ai" , ( state ) => this.paint( state ) );
     Dom.onSubmit( Dom.get( "ai-key-form" ) , async ( event ) => {

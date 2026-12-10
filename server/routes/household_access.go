@@ -30,7 +30,7 @@ type householdPath struct {
 // household is the household the request names, if the caller may do what
 // need says there. role is the caller's role in it.
 func ( handlers *Handlers ) household( c fiber.Ctx , household_id uint64 , need string ) ( household *models.Household , role string , err error ) {
-	found , get_err := models.GetHousehold( handlers.Store , household_id )
+	found , get_err := models.GetHousehold( handlers.store( c ) , household_id )
 	if get_err != nil {
 		err = refuse( fiber.StatusNotFound , "no such household" )
 		return

@@ -5,6 +5,7 @@ import (
 
 	fiber "github.com/gofiber/fiber/v3"
 
+	db "qrcodeorganizer/server/db"
 	models "qrcodeorganizer/server/models"
 	security "qrcodeorganizer/server/security"
 )
@@ -97,7 +98,7 @@ type listItemsReply struct {
 func ( handlers *Handlers ) listItems( c fiber.Ctx , in *listItemsRequest ) ( reply *listItemsReply , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	rows := []itemRow{}
 	reply = &listItemsReply{}
@@ -159,20 +160,20 @@ func ( handlers *Handlers ) createItems( c fiber.Ctx , in *createItemsRequest ) 
 		if err = handlers.checkItemFiles( c , household , fields ); err != nil { return }
 		all = append( all , fields.changes() )
 	}
-	items , create_err := models.CreateItems( handlers.Store , household , in.LabelID , security.UserFrom( c ).ID , all )
+	items , create_err := models.CreateItems( handlers.store( c ) , household , in.LabelID , security.UserFrom( c ).ID , all )
 	if err = inventoryRefusal( create_err , "no such container" ); err != nil { return }
-	found , err := handlers.loadInventory( household )
+	found , err := handlers.loadInventory( handlers.store( c ) , household )
 	if err != nil { return }
 	reply = &createItemsReply{ Items: []itemRow{} }
 	for _ , item := range items {
 		reply.Items = append( reply.Items , found.itemRow( item ) )
-		handlers.Webhooks.Emit( models.EventItemCreated , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": item.LabelID } )
+		handlers.Webhooks.Emit( handlers.store( c ) , models.EventItemCreated , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": item.LabelID } )
 	}
 	return
 }
 
-func ( handlers *Handlers ) itemReply( household *models.Household , item *models.Item ) ( reply *itemRow , err error ) {
-	found , err := handlers.loadInventory( household )
+func ( handlers *Handlers ) itemReply( store *db.Store , household *models.Household , item *models.Item ) ( reply *itemRow , err error ) {
+	found , err := handlers.loadInventory( store , household )
 	if err != nil { return }
 	row := found.itemRow( item )
 	reply = &row
@@ -187,12 +188,12 @@ func ( handlers *Handlers ) itemReply( household *models.Household , item *model
 func ( handlers *Handlers ) getItem( c fiber.Ctx , in *itemPath ) ( reply *itemRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needRead )
 	if err != nil { return }
-	item , get_err := models.GetItem( handlers.Store , in.ItemID )
+	item , get_err := models.GetItem( handlers.store( c ) , in.ItemID )
 	if get_err != nil || item.HouseholdID != household.ID {
 		err = refuse( fiber.StatusNotFound , "no such item" )
 		return
 	}
-	reply , err = handlers.itemReply( household , item )
+	reply , err = handlers.itemReply( handlers.store( c ) , household , item )
 	return
 }
 
@@ -211,10 +212,10 @@ func ( handlers *Handlers ) updateItem( c fiber.Ctx , in *updateItemRequest ) ( 
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
 	if err = handlers.checkItemFiles( c , household , in.itemFields ); err != nil { return }
-	item , _ , update_err := models.UpdateItem( handlers.Store , household , in.ItemID , security.UserFrom( c ).ID , in.itemFields.changes() )
+	item , _ , update_err := models.UpdateItem( handlers.store( c ) , household , in.ItemID , security.UserFrom( c ).ID , in.itemFields.changes() )
 	if err = inventoryRefusal( update_err , "no such item" ); err != nil { return }
-	handlers.Webhooks.Emit( models.EventItemUpdated , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name } )
-	reply , err = handlers.itemReply( household , item )
+	handlers.Webhooks.Emit( handlers.store( c ) , models.EventItemUpdated , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name } )
+	reply , err = handlers.itemReply( handlers.store( c ) , household , item )
 	return
 }
 
@@ -232,9 +233,9 @@ type adjustRequest struct {
 func ( handlers *Handlers ) adjustQuantity( c fiber.Ctx , in *adjustRequest ) ( reply *itemRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	item , adjust_err := models.AdjustQuantity( handlers.Store , household.ID , in.ItemID , security.UserFrom( c ).ID , in.Delta )
+	item , adjust_err := models.AdjustQuantity( handlers.store( c ) , household.ID , in.ItemID , security.UserFrom( c ).ID , in.Delta )
 	if err = inventoryRefusal( adjust_err , "no such item" ); err != nil { return }
-	reply , err = handlers.itemReply( household , item )
+	reply , err = handlers.itemReply( handlers.store( c ) , household , item )
 	return
 }
 
@@ -252,12 +253,12 @@ type moveItemRequest struct {
 func ( handlers *Handlers ) moveItem( c fiber.Ctx , in *moveItemRequest ) ( reply *itemRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	_ , move_err := models.MoveItems( handlers.Store , household.ID , []uint64{ in.ItemID } , in.LabelID , security.UserFrom( c ).ID )
+	_ , move_err := models.MoveItems( handlers.store( c ) , household.ID , []uint64{ in.ItemID } , in.LabelID , security.UserFrom( c ).ID )
 	if err = inventoryRefusal( move_err , "no such item or container" ); err != nil { return }
-	item , err := models.GetItem( handlers.Store , in.ItemID )
+	item , err := models.GetItem( handlers.store( c ) , in.ItemID )
 	if err != nil { return }
-	handlers.Webhooks.Emit( models.EventItemMoved , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": in.LabelID } )
-	reply , err = handlers.itemReply( household , item )
+	handlers.Webhooks.Emit( handlers.store( c ) , models.EventItemMoved , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name , "label_id": in.LabelID } )
+	reply , err = handlers.itemReply( handlers.store( c ) , household , item )
 	return
 }
 
@@ -286,11 +287,11 @@ func ( handlers *Handlers ) restoreItem( c fiber.Ctx , in *itemPath ) ( reply *i
 func ( handlers *Handlers ) trashItem( c fiber.Ctx , in *itemPath , trashed bool ) ( reply *itemRow , err error ) {
 	household , _ , err := handlers.household( c , in.HouseholdID , needEdit )
 	if err != nil { return }
-	item , trash_err := models.TrashItem( handlers.Store , household.ID , in.ItemID , security.UserFrom( c ).ID , trashed )
+	item , trash_err := models.TrashItem( handlers.store( c ) , household.ID , in.ItemID , security.UserFrom( c ).ID , trashed )
 	if err = inventoryRefusal( trash_err , "no such item" ); err != nil { return }
 	if trashed {
-		handlers.Webhooks.Emit( models.EventItemDeleted , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name } )
+		handlers.Webhooks.Emit( handlers.store( c ) , models.EventItemDeleted , map[string]any{ "household_id": household.ID , "item_id": item.ID , "name": item.Name } )
 	}
-	reply , err = handlers.itemReply( household , item )
+	reply , err = handlers.itemReply( handlers.store( c ) , household , item )
 	return
 }
