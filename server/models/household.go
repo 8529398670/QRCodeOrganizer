@@ -59,6 +59,15 @@ type Household struct {
 	CreatedBy    uint64    `json:"created_by"`
 }
 
+// Everything the organizer keeps -- households and their locations,
+// containers, items, codes, sheets, reminders, and the photos attached to
+// them -- belongs to a household its members share, not to one person. So
+// copying or mirroring a person's data leaves it be: add the person to the
+// household instead. (Their own files that no household holds are copied.)
+func init() {
+	RegisterUserDataNotCopied( "households" , "shared by the household's members: add the person to the household instead" )
+}
+
 func ValidHouseholdRole( role string ) ( result bool ) {
 	result = role == HouseholdOwner || role == HouseholdEditor || role == HouseholdViewer
 	return

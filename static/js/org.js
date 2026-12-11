@@ -95,8 +95,17 @@ const Org = {
 
   get id() { return this.current ? this.current.id : 0; },
 
+  // Whether this account may change anything at all: a viewer account, or
+  // someone looking through a view link (whose session is a viewer), may
+  // not, whatever their role in the household (the server answers 403
+  // view_only).
+  get readOnly() { return Boolean( this.me ) && this.me.role === "viewer"; },
+
   // Whether the signed-in person may change things here (owner or editor).
-  get canEdit() { return Boolean( this.current ) && this.current.my_role !== "viewer"; },
+  get canEdit() { return Boolean( this.current ) && !this.readOnly && this.current.my_role !== "viewer"; },
+
+  // Whether the signed-in person may manage this household (its owner).
+  get canManage() { return Boolean( this.current ) && !this.readOnly && this.current.my_role === "owner"; },
 
   path( rest ) { return "/api/households/" + this.id + rest; },
 

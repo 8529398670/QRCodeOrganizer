@@ -22,7 +22,7 @@ const Households = {
   async refresh() {
     const household = Org.current;
     if ( !household ) return;
-    const owner = household.my_role === "owner";
+    const owner = Org.canManage;
     const cards = [ this.nameCard( household , owner ) , await this.membersCard( household , owner ) , this.colorsCard( household ) , this.fieldsCard( household ) ];
     Dom.swap( Dom.get( "households-body" ) , ...cards );
   },
@@ -60,7 +60,7 @@ const Households = {
       parts.push( Dom.el( "p" , { class: "fs-5" , text: household.name } ) );
     }
     parts.push( Dom.el( "p" , { class: "small text-body-secondary mt-2" , text: I18n.get( "households.your_role" ).replace( "{role}" , I18n.get( "households.role_" + household.my_role ) ) } ) );
-    const buttons = [ Org.button( "households.leave" , "box-arrow-left" , null , async () => {
+    const buttons = Org.readOnly ? [] : [ Org.button( "households.leave" , "box-arrow-left" , null , async () => {
       if ( !await Dom.confirm( I18n.get( "households.leave_confirm" ) ) ) return;
       try {
         await Org.post( "/leave" );

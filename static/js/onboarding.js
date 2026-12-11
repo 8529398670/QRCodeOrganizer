@@ -162,7 +162,7 @@ const Onboarding = {
       { key: "item" , done: found.items > 0 , link: "/labels" , hint: true },
       { key: "location" , done: found.locations > 0 , link: "/locations" , optional: true },
     ];
-    if ( household.my_role === "owner" ) {
+    if ( Org.canManage ) {
       const members = Array.isArray( household.members ) ? household.members.length : 1;
       steps.push( { key: "invite" , done: members > 1 , link: "/households" , optional: true } );
     }
